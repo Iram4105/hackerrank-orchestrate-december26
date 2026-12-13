@@ -1,137 +1,75 @@
-# HackerRank Orchestrate - December 2026
+# Campaign Budget Allocation Agent
 
-## Are the Campaigns Working?
+A deterministic, evidence-first agent for the HackerRank Orchestrate December 2026 challenge, **“Are the Campaigns Working?”**
 
-Build an agent that tells a marketing agency where to spend its clients’ remaining campaign budgets.
+The solution reads the supplied CSV files, eight SQLite databases, campaign briefs, image/video catalog, and request cutoffs. It produces one budget plan for each of the 500 scored requests in the exact root `output.csv` schema.
 
-Across 30 client campaigns, decide which ads to fund, where to run them, and how much to spend. Use each client’s goal, the metric they need to protect, and the evidence available at the decision date.
+## Run
 
-Inspect the copy, image, or video when it could change your recommendation. Use completed A/B comparisons to explain what the evidence supports, or propose a future test when the client needs more evidence.
-
-Read [`problem_statement.md`](./problem_statement.md) for the complete challenge contract.
-
----
-
-## Quick Start
-
-Clone the repository and open it at the root.
+From the repository root:
 
 ```bash
-git clone https://github.com/interviewstreet/hackerrank-orchestrate-december26.git
-cd hackerrank-orchestrate-december26
+python code/main.py
 ```
 
-Start your AI coding tool from the repository root. Follow the per-turn logging format in [`AGENTS.md`](./AGENTS.md).
-
-Build your agent and evaluator in `code/`. Use the Python starter files or another language, and document your setup and run commands in your solution README.
-
-- Read the supplied files in `dataset/` and use the sample requests and worked plans to check your implementation.
-- Generate one campaign plan for each request in `dataset/marketing_requests.csv`. Write the generated file to `output.csv` in the repository root.
-- Run your evaluator on the agent traces for the scored requests and include the results in `code.zip`.
-
-After implementing the Python starter, run it with the command below.
+Generate the 37 worked examples for local comparison:
 
 ```bash
-python3 code/main.py
+python code/main.py --sample
 ```
 
-The blank template at [`dataset/output.csv`](./dataset/output.csv) shows the required header. Submit the `output.csv` generated at the repository root.
+Run the evaluator after generating the scored output:
 
----
+```bash
+python code/evaluation/main.py
+```
 
-## Dataset
+The scored run writes:
 
-The supplied performance figures are synthetic. Each request is a separate client decision from the campaign archive. Use `case_id` to find the evidence for that request and `campaign_id` to find the shared brief.
+- `output.csv`
+- `code/traces/scored_agent_traces.jsonl`
 
-| File or folder | Contents |
-| --- | --- |
-| [`marketing_requests.csv`](./dataset/marketing_requests.csv) | 500 scored requests with decision dates, budgets, and metric rules |
-| [`sample_marketing_requests.csv`](./dataset/sample_marketing_requests.csv) | 37 sample requests |
-| [`sample_output.csv`](./dataset/sample_output.csv) | 37 worked plans matched to the sample requests by `case_id` |
-| [`campaign_briefs/`](./dataset/campaign_briefs/) | Goals, target audiences, success criteria, budgets, and deadlines for 30 campaigns |
-| [`ads.sqlite`](./dataset/ads.sqlite) | Client and competitor ad copy, call-to-action labels, and media paths |
-| [`media/`](./dataset/media/) | Creative assets referenced in the ad catalog |
-| [`case_scopes.sqlite`](./dataset/case_scopes.sqlite) | Markets, audiences, placements, eligibility, and scope caps |
-| [`delivery_report.sqlite`](./dataset/delivery_report.sqlite) | Ads that ran, delivery dates, impressions, engagement, and spend |
-| [`outcome_reports.sqlite`](./dataset/outcome_reports.sqlite) | Funnel counts and qualifying outcomes by reporting date |
-| [`secondary_reports.sqlite`](./dataset/secondary_reports.sqlite) | Secondary metric counts, denominators, and observation windows |
-| [`ad_limits.sqlite`](./dataset/ad_limits.sqlite) | Ad-specific spending and fulfillment limits |
-| [`ab_tests.sqlite`](./dataset/ab_tests.sqlite) | Completed A/B comparisons and the deliveries assigned to each arm |
-| [`video_segment_metrics.sqlite`](./dataset/video_segment_metrics.sqlite) | Playback and CTA engagement by timestamp range for selected videos |
-| [`output.csv`](./dataset/output.csv) | Blank submission template |
+The sample run writes:
 
-See the [problem statement](problem_statement.md#input) for how to use the request fields and reporting cutoff.
+- `sample_output_generated.csv`
+- `code/traces/sample_agent_traces.jsonl`
 
----
+The evaluator writes `code/evaluation/evaluation.md`.
+
+## Architecture
+
+- `agent.py`
+  - `CampaignData` loads CSVs, briefs, media metadata, and all eight SQLite databases.
+  - `CampaignAgent` builds case-scoped candidates, applies eligibility and as-of filters, calculates primary and secondary metrics, evaluates signed creative/placement constraints, allocates rollout budgets, analyzes completed A/B tests, and drafts proposed tests.
+  - The optimizer respects campaign identity, eligible scopes, scope caps, ad-level caps, shared caps, secondary-metric limits, additional safety checks, and indivisible signed bookings.
+  - Every output decision includes evidence references and a concise rationale.
+- `tools.py`
+  - Shared database, metric, timestamp, media-window, and parsing helpers.
+- `evaluation/main.py`
+  - Validates the exact output schema, 500-case coverage, JSON shape, budget reconciliation, scope/ad/shared caps, eligibility, primary/secondary evidence, creative approvals, dated evidence, fixed bookings, A/B caveats, and timed test feasibility.
+  - Re-runs the 37 sample cases and compares allocations, unallocated budget, decision metrics, creative recommendations, and comparisons against the provided worked output.
+- `traces/scored_agent_traces.jsonl`
+  - One machine-readable trace per scored request, including candidate decisions, selected evidence, allocation steps, comparisons, and rationale inputs.
+
+## Evidence and decision rules
+
+1. **As-of discipline:** deliveries, outcome reports, secondary reports, ad limits, A/B records, and video-segment reports are filtered to the request's `as_of` date. Future evidence is not used to justify current spend.
+2. **Scope and campaign eligibility:** `case_id` maps to case scopes; deliveries are joined to campaign ads only when the campaign ID matches and the scope is eligible.
+3. **Primary objective:** candidates are ranked according to the request's objective (`cost_per_outcome`, `max_confirmed_outcomes`, or `net_value`). Signed contribution terms are used for net-value requests where supplied.
+4. **Secondary constraints:** a candidate is funded only when the latest as-of secondary metric satisfies the request's operator and limit. Pending or unavailable evidence is not treated as a pass.
+5. **Creative and placement clearance:** current signed handoff/limit notes are checked against the actual image/video asset and, for video, the served playback window. A source video is not assumed to be compliant merely because another cut from the same file was approved.
+6. **Budget controls:** scope caps, ad caps, shared caps, and fixed booking quotes are applied before spend is assigned. Unsupported budget remains unallocated.
+7. **A/B analysis:** arms are pooled only when assignment/roster evidence supports mutually exclusive cohorts. If assignment evidence is invalid, the result is caveated and no causal creative lift is claimed. Served windows, CTAs, assets, and copy differences are reported separately.
+8. **Test planning:** proposed test costs are separate from rollout allocations. When a dated readout is requested, the agent adds full delivery days and full review days from the stated start date (start date is day zero).
+
+## Dependencies and model usage
+
+The implementation uses Python's standard library and the supplied local challenge data. No external service, API key, hosted LLM, or VLM is required or called by this implementation. Creative/placement checks are deterministic rules tied to the supplied handoff notes, asset paths, and video-segment evidence. `requirements.txt` is intentionally empty.
 
 ## Output
 
-Write `output.csv` with these columns in this exact order.
+The root `output.csv` has exactly these columns:
 
-```text
-case_id,allocations_json,unallocated_budget_usd,decision_metrics_json,creative_recommendations_json,comparisons_json,evidence_refs_json,rationale
-```
+`case_id,allocations_json,unallocated_budget_usd,decision_metrics_json,creative_recommendations_json,comparisons_json,evidence_refs_json,rationale`
 
-Include exactly 500 data rows, one per scored `case_id`. Each plan gives the recommended ad variants, scopes, and amounts, plus the unallocated budget, supporting metrics and citations, and a brief rationale. Include a creative recommendation or A/B comparison where the request calls for one.
-
-Each `_json` column holds a JSON array of objects. Use `[]` for an empty array, `null` for a pending or undefined value, and `0` for a measured zero. Use the [JSON field guide](./dataset/output_json.md) as references.
-
----
-
-## Evaluation
-
-Scoring considers whether each plan uses eligible ads and placements, reconciles to the request budget, and supports the client’s objective and secondary limit. It also considers whether the metrics, creative recommendations, comparison findings or test proposals, citations, and rationale follow from the evidence available by `as_of`.
-
-Build and run an evaluator on your agent’s full scored run. Check how the agent retrieved evidence, reasoned about the available results, and reached its final decision. Include the following files in `code.zip`.
-
-```text
-evaluation/evaluation.md
-evaluation/usage_report.md
-```
----
-
-## Chat Transcript
-
-Keep an append-only `log.txt` beside `AGENTS.md`. Each turn should include `User Prompt`, `Agent Response Summary`, `Actions`, and `Context`. Mark any summaries, omissions, and redactions. Follow the [development transcript format](./AGENTS.md#development-transcript).
-
-Export the coding-agent sessions you used to build the solution into `agent-trace.zip`. Put it alongside `log.txt` at the root of `chat_transcript.zip`. Follow the [trace export instructions](./agent_trace_instructions.md).
-
-```text
-chat_transcript.zip
-├── log.txt
-└── agent-trace.zip
-```
-
----
-
-## Packaging and Submission
-
-| Item | Description |
-| --- | --- |
-| `code.zip` | Runnable agent, evaluator, and tools, plus prompts, dependencies, configuration templates, a solution README, scored agent traces, and both evaluation reports |
-| `output.csv` | Generated campaign plans for the 500 scored requests |
-| `chat_transcript.zip` | Development log and exported coding-agent session traces |
-
-Include setup instructions and commands to reproduce `output.csv` and the evaluator results in your solution README. Explain how your agent uses comparisons, how your evaluator reviews decisions, and any nondeterminism that affects reproducibility.
-
-From the repository root, archive the contents of `code/` so the reports land at `evaluation/evaluation.md` and `evaluation/usage_report.md` inside the ZIP. Follow the [Code ZIP instructions](SUBMISSION.md#code-zip) to exclude local files, and move any earlier `code.zip` aside before packaging.
-
-**macOS and Linux**
-
-```bash
-(cd code && zip -r ../code.zip . -x '__pycache__/*' '*/__pycache__/*' '.venv/*' '*/.venv/*' 'node_modules/*' '*/node_modules/*')
-```
-
-**Windows PowerShell**
-
-```powershell
-Compress-Archive -Path .\code\* -DestinationPath .\code.zip
-```
-
-### Submit with Orchestrate MCP
-
-1. Open the [December challenge](https://www.hackerrank.com/contests/hackerrank-orchestrate-december26/challenges/are-the-campaigns-working), click **Setup MCP**, and follow the instructions for your coding assistant. If prompted, sign in with the HackerRank account you registered with and authorize the connection.
-2. Open this repository in your assistant. When your solution is ready, ask **“Help me prepare my December Orchestrate submission.”** Your assistant can check the live requirements and help prepare `code.zip`, `output.csv`, and `chat_transcript.zip` using [SUBMISSION.md](SUBMISSION.md).
-3. Review the files, then ask **“Upload my prepared files and ask me before final submission.”** Check the file list and any warnings before confirming. After final submission, complete the AI interview before its deadline.
-
-You can also upload directly on the challenge page. See [Step 3 · Submit your work](https://help.hackerrank.com/articles/3728112689-hackerrank-orchestrate?lang=en#step-3-submit-your-work) for both options.
+JSON fields are compact, single-line arrays. Empty arrays are `[]`; pending or undefined measurements remain `null` with an explicit status rather than being converted to zero.
